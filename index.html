@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AI City Builder Pro</title>
+    <style>
+        :root { --bg: #2c3e50; --panel: #34495e; --text: #ecf0f1; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; background: var(--bg); color: var(--text); overflow: hidden; touch-action: none; }
+        
+        #ui-top { position: fixed; top: 0; width: 100%; display: flex; justify-content: space-around; background: var(--panel); padding: 10px 0; font-weight: bold; box-shadow: 0 2px 10px rgba(0,0,0,0.3); z-index: 10; }
+        
+        canvas { display: block; margin-top: 50px; background: #27ae60; cursor: crosshair; }
+
+        #toolbar { position: fixed; bottom: 0; width: 100%; display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; background: var(--panel); padding: 10px; box-sizing: border-box; }
+        
+        button { border: none; padding: 15px 5px; border-radius: 8px; font-size: 0.8rem; font-weight: bold; color: white; transition: 0.2s; }
+        button:active { transform: scale(0.9); }
+        .active { outline: 3px solid white; box-shadow: 0 0 15px rgba(255,255,255,0.5); }
+
+        .btn-R { background: #2ecc71; } .btn-C { background: #3498db; }
+        .btn-I { background: #f1c40f; color: #2c3e50; } .btn-Road { background: #95a5a6; }
+        .btn-Clear { background: #e74c3c; }
+
+        #msg-log { position: fixed; top: 60px; left: 10px; font-size: 0.7rem; color: #bdc3c7; pointer-events: none; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-top">
+        <span>👥 <span id="pop">0</span></span>
+        <span>💰 $<span id="money">500</span></span>
+        <span>🗺️ <span id="size">10</span>x<span id="size2">10</span></span>
+    </div>
+
+    <div id="msg-log">Совет: строй дороги рядом со зданиями!</div>
+
+    <canvas id="cityCanvas"></canvas>
+
+    <div id="toolbar">
+        <button class="btn-R" id="btn-R" onclick="setTool('R')">Жилье<br>($50)</button>
+        <button class="btn-C" id="btn-C" onclick="setTool('C')">Торг.<br>($100)</button>
+        <button class="btn-I" id="btn-I" onclick="setTool('I')">Пром.<br>($150)</button>
+        <button class="btn-Road" id="btn-Road" onclick="setTool('Road')">Дорога<br>($10)</button>
+        <button class="btn-Clear" id="btn-Clear" onclick="setTool('Empty')">Снос<br>($0)</button>
+    </div>
+
+<script>
+    const canvas = document.getElementById('cityCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    // Глобальные переменные
+    let gridSize = 10;
+    let tileSize = 0;
+    let currentTool = 'R';
+    let money = 500;
+    let population = 0;
+    let world = [];
+
+    const costs = { 'R': 50, 'C': 100, 'I': 150, 'Road': 10, 'Empty': 0 };
+
+    function init() {
+        // Подгонка размера под экран
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight - 150;
+        tileSize = Math.floor(canvas.width / 12); // Видим 12 клеток в ширину
+
+        // Загрузка или создание карты
+        const saved = localStorage.getItem('myCitySave');
+        if (saved) {
+            const data = JSON.parse(saved);
+            world = data.world;
+            money = data.money;
+            gridSize = data.gridSize;
+        } else {
+            for (let y = 0; y < 30; y++) {
+                world[y] = [];
+                for (let x = 0; x < 30; x++) world[y][x] = { type: 'Empty', active: false };
+            }
+        }
+        updateUI();
+        setTool('R');
+        setInterval(gameTick, 5000); // Доход каждые 5 сек
+        draw();
+    }
+
+    function setTool(tool) {
+        currentTool = tool;
+        document.querySelectorAll('#toolbar button').forEach(b => b.classList.remove('active'));
+        document.getElementById('btn-' + tool).classList.add('active');
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const x = Math.floor((e.clientX - rect.left) / tileSize);
+        const y = Math.floor((e.clientY - rect.top) / tileSize);
+
+        if (x >= 0 && x < gridSize && y >= 0 && y < gridSize) {
+            placeBuilding(x, y);
+        }
+    });
+
+    function placeBuilding(x, y) {
+        let cost = costs[currentTool];
+        if (money >= cost) {
+            if (world[y][x].type !== currentTool) {
+                money -= cost;
+                world[y][x].type = currentTool;
+                calculateCity();
+                saveGame();
+            }
+        } else {
+            alert("Недостаточно денег!");
+        }
+    }
+
+    function calculateCity() {
+        population = 0;
+        for (let y = 0; y < gridSize; y++) {
+            for (let x = 0; x < gridSize; x++) {
+                let tile = world[y][x];
+                tile.active = hasRoadAccess(x, y);
+                
+                if (tile.active) {
+                    if (tile.type === 'R') {
+                        population += isNear(x, y, 'I', 2) ? 2 : 10;
+                    }
+                }
+            }
+        }
+        // Расширение сетки
+        if (population > gridSize * 5 && gridSize < 25) gridSize++;
+        updateUI();
+        draw();
+    }
+
+    function gameTick() {
+        let income = 0;
+        for (let y = 0; y < gridSize; y++) {
+            for (let x = 0; x < gridSize; x++) {
+                let tile = world[y][x];
+                if (!tile.active) continue;
+                if (tile.type === 'C') income += 15;
+                if (tile.type === 'I') income += 25;
+                if (tile.type === 'R') income += 5;
+            }
+        }
+        money += income;
+        updateUI();
+        saveGame();
+    }
+
+    function hasRoadAccess(x, y) {
+        if (world[y][x].type === 'Road' || world[y][x].type === 'Empty') return true;
+        const neighbors = [[0,1], [0,-1], [1,0], [-1,0]];
+        return neighbors.some(([dx, dy]) => {
+            let nx = x + dx, ny = y + dy;
+            return nx >= 0 && nx < gridSize && ny >= 0 && ny < gridSize && world[ny][nx].type === 'Road';
+        });
+    }
+
+    function isNear(x, y, type, dist) {
+        for (let dy = -dist; dy <= dist; dy++) {
+            for (let dx = -dist; dx <= dist; dx++) {
+                let nx = x + dx, ny = y + dy;
+                if (nx >= 0 && nx < gridSize && ny >= 0 && ny < gridSize) {
+                    if (world[ny][nx].type === type) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    function updateUI() {
+        document.getElementById('pop').innerText = population;
+        document.getElementById('money').innerText = money;
+        document.getElementById('size').innerText = gridSize;
+        document.getElementById('size2').innerText = gridSize;
+    }
+
+    function saveGame() {
+        localStorage.setItem('myCitySave', JSON.stringify({ world, money, gridSize }));
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        for (let y = 0; y < gridSize; y++) {
+            for (let x = 0; x < gridSize; x++) {
+                const tile = world[y][x];
+                ctx.strokeStyle = "rgba(255,255,255,0.1)";
+                ctx.strokeRect(x * tileSize, y * tileSize, tileSize, tileSize);
+                
+                if (tile.type === 'R') ctx.fillStyle = isNear(x,y,'I',2) ? '#91cfab' : '#2ecc71';
+                else if (tile.type === 'C') ctx.fillStyle = '#3498db';
+                else if (tile.type === 'I') ctx.fillStyle = '#f1c40f';
+                else if (tile.type === 'Road') ctx.fillStyle = '#7f8c8d';
+                else continue;
+
+                ctx.fillRect(x * tileSize + 2, y * tileSize + 2, tileSize - 4, tileSize - 4);
+
+                if (!tile.active && tile.type !== 'Road') {
+                    ctx.fillStyle = "red";
+                    ctx.fillRect(x * tileSize + tileSize/2 - 2, y * tileSize + 2, 4, 4);
+                }
+            }
+        }
+        requestAnimationFrame(draw);
+    }
+
+    window.onload = init;
+</script>
+</body>
+</html>
